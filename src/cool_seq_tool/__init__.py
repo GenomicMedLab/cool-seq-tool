@@ -12,5 +12,6 @@ finally:
 
 # must import after __version__ declaration to prevent ImportError
 from cool_seq_tool.app import CoolSeqTool
+from cool_seq_tool.exceptions import CoolSeqToolError
 
-__all__ = ["CoolSeqTool", "__version__"]
+__all__ = ["CoolSeqTool", "CoolSeqToolError", "__version__"]

@@ -7,6 +7,7 @@ import polars as pl
 from ga4gh.core import ga4gh_identify
 from ga4gh.vrs.models import SequenceLocation, SequenceReference
 
+from cool_seq_tool.exceptions import MappingError, SeqRepoAccessError
 from cool_seq_tool.handlers import SeqRepoAccess
 from cool_seq_tool.resources.data_files import DataFile, get_data_file
 from cool_seq_tool.schemas import Assembly, CdsOverlap, CoordinateType
@@ -15,7 +16,7 @@ from cool_seq_tool.schemas import Assembly, CdsOverlap, CoordinateType
 CHR_PATTERN = r"X|Y|([1-9]|1[0-9]|2[0-2])"
 
 
-class FeatureOverlapError(Exception):
+class FeatureOverlapError(MappingError):
     """Custom exception for the Feature Overlap class"""
 
 
@@ -94,12 +95,13 @@ class FeatureOverlap:
         :raises FeatureOverlapError: If unable to find associated GRCh38 chromosome
         :return: Chromosome. 1..22, X, Y. No 'chr' prefix.
         """
-        aliases, error_msg = self.seqrepo_access.translate_identifier(
-            identifier, Assembly.GRCH38.value
-        )
-
-        if error_msg:
-            raise FeatureOverlapError(str(error_msg))
+        try:
+            aliases = self.seqrepo_access.translate_identifier(
+                identifier, Assembly.GRCH38.value
+            )
+        except SeqRepoAccessError:
+            msg = f"Unable to look up a GRCh38 chromosome for {identifier}"
+            raise FeatureOverlapError(msg) from None
 
         if not aliases:
             error_msg = (
@@ -197,13 +199,13 @@ class FeatureOverlap:
         # Get ga4gh identifier for chromosome
         if not ga4gh_seq_id:
             grch38_chr = f"{Assembly.GRCH38.value}:{chromosome}"
-            ga4gh_aliases, error_msg = self.seqrepo_access.translate_identifier(
-                grch38_chr, "ga4gh"
-            )
-
-            # Errors should never happen but catching just in case
-            if error_msg:
-                raise FeatureOverlapError(str(error_msg))
+            try:
+                ga4gh_aliases = self.seqrepo_access.translate_identifier(
+                    grch38_chr, "ga4gh"
+                )
+            except SeqRepoAccessError:
+                msg = f"Unable to look up a GA4GH identifier for {grch38_chr}"
+                raise FeatureOverlapError(msg) from None
 
             if not ga4gh_aliases:
                 error_msg = f"Unable to find ga4gh identifier for: {grch38_chr}"

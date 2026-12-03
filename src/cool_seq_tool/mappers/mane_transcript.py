@@ -20,6 +20,7 @@ from typing import Literal
 import polars as pl
 from pydantic import BaseModel
 
+from cool_seq_tool.exceptions import SeqRepoAccessError
 from cool_seq_tool.handlers.seqrepo_access import SeqRepoAccess
 from cool_seq_tool.mappers.liftover import LiftOver
 from cool_seq_tool.schemas import (
@@ -153,6 +154,28 @@ class ManeTranscript:
         end_pos = end * 3 if end != start else start_pos
         return start_pos, end_pos - 1
 
+    def _candidate_sequence(
+        self,
+        ac: str,
+        start: int | None = None,
+        end: int | None = None,
+        coordinate_type: CoordinateType = CoordinateType.RESIDUE,
+    ) -> str:
+        """Look up sequence while evaluating a candidate transcript.
+
+        :param ac: Candidate accession.
+        :param start: Start of the interval.
+        :param end: End of the interval.
+        :param coordinate_type: Coordinate convention for the interval.
+        :returns: Sequence, or an empty string if unavailable.
+        """
+        try:
+            return self.seqrepo_access.get_reference_sequence(
+                ac, start=start, end=end, coordinate_type=coordinate_type
+            )
+        except SeqRepoAccessError:
+            return ""
+
     async def _p_to_c(
         self, ac: str, start_pos: int, end_pos: int
     ) -> tuple[str, tuple[int, int]] | None:
@@ -198,9 +221,7 @@ class ManeTranscript:
                 not self.transcript_mappings.ensembl_transcript_version_to_gene_symbol.get(
                     ac
                 )
-                and not self.seqrepo_access.get_reference_sequence(ac, start=1, end=1)[
-                    0
-                ]
+                and not self._candidate_sequence(ac, start=1, end=1)
             ):
                 _logger.warning("Ensembl transcript not found: %s", ac)
                 return None
@@ -568,10 +589,10 @@ class ManeTranscript:
             start_pos += coding_start_site
             end_pos += coding_start_site
 
-        ref, _ = self.seqrepo_access.get_reference_sequence(
+        ref = self._candidate_sequence(
             ac, start=start_pos, end=end_pos, coordinate_type=coordinate_type
         )
-        if ref is None:
+        if not ref:
             return False
 
         if mane_transcript:
@@ -585,7 +606,7 @@ class ManeTranscript:
                 mane_end_pos += mane_cds
 
             if mane_transcript.refseq:
-                mane_ref, _ = self.seqrepo_access.get_reference_sequence(
+                mane_ref = self._candidate_sequence(
                     mane_transcript.refseq,
                     start=mane_start_pos,
                     end=mane_end_pos if mane_start_pos != mane_end_pos else None,
@@ -626,12 +647,12 @@ class ManeTranscript:
         start_pos = pos[0] + coding_start_site
         end_pos = pos[1] + coding_start_site
         return bool(
-            self.seqrepo_access.get_reference_sequence(
+            self._candidate_sequence(
                 ac,
                 start=start_pos,
                 end=end_pos,
                 coordinate_type=CoordinateType.INTER_RESIDUE,
-            )[0]
+            )
         )
 
     def _get_prioritized_transcripts_from_gene(self, df: pl.DataFrame) -> list:
@@ -668,9 +689,7 @@ class ManeTranscript:
         copy_df = copy_df.unique(["ac_no_version_as_int"], keep="first")
 
         copy_df = copy_df.with_columns(
-            copy_df.map_rows(
-                lambda x: len(self.seqrepo_access.get_reference_sequence(x[1])[0])
-            )
+            copy_df.map_rows(lambda x: len(self._candidate_sequence(x[1])))
             .to_series()
             .alias("len_of_tx")
         )

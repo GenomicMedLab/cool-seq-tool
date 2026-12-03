@@ -1,11 +1,13 @@
 """Provide mapping capabilities between transcript exon and genomic coordinates."""
 
 import logging
+from typing import Never
 
 from ga4gh.core.models import Extension
 from ga4gh.vrs.models import SequenceLocation, SequenceReference
 from pydantic import ConfigDict, Field, StrictInt, StrictStr, model_validator
 
+from cool_seq_tool.exceptions import MappingError, SeqRepoAccessError
 from cool_seq_tool.handlers.seqrepo_access import SeqRepoAccess
 from cool_seq_tool.mappers.liftover import LiftOver
 from cool_seq_tool.mappers.mane_transcript import ManeTranscript
@@ -22,12 +24,22 @@ from cool_seq_tool.sources.mane_transcript_mappings import ManeTranscriptMapping
 from cool_seq_tool.sources.uta_database import (
     ExonCoord,
     GenomicAlnData,
-    NoMatchingAlignmentError,
     UtaDatabase,
 )
 from cool_seq_tool.utils import service_meta
 
 _logger = logging.getLogger(__name__)
+
+
+def _raise_mapping_error(*messages: str) -> Never:
+    """Log each diagnostic and raise the mapping failure.
+
+    :param messages: Reasons the segment could not be mapped.
+    :raises MappingError: Contains all messages in order.
+    """
+    for message in messages:
+        _logger.warning(message)
+    raise MappingError("\n".join(messages))
 
 
 class TxSegment(BaseModelForbidExtra):
@@ -237,18 +249,6 @@ class GenomicTxSegService(BaseModelForbidExtra):
     )
 
 
-def _return_service_errors(errors: list[str]) -> GenomicTxSegService:
-    """Log errors and return service object with errors.
-
-    :param errors: Error message(s)
-    :return: Service object with error messages.
-    """
-    for error in errors:
-        _logger.warning(error)
-
-    return GenomicTxSegService(errors=errors)
-
-
 class ExonGenomicCoordsMapper:
     """Provide capabilities for mapping transcript exon representation to/from genomic
     coordinate representation.
@@ -333,6 +333,7 @@ class ExonGenomicCoordsMapper:
             provide ``exon_start``
         :param exon_end_offset: Ending exon offset
         :return: GRCh38 genomic data (inter-residue coordinates)
+        :raises MappingError: If the requested segment cannot be mapped.
         """
         # Ensure valid inputs
         errors = []
@@ -355,30 +356,24 @@ class ExonGenomicCoordsMapper:
             )
 
         if errors:
-            return _return_service_errors(errors)
+            _raise_mapping_error(*errors)
 
         # Get exon start and exon end coordinates
         (
             tx_exon_start_coords,
             tx_exon_end_coords,
-            errors,
         ) = await self._get_start_end_exon_coords(
             transcript, exon_start=exon_start, exon_end=exon_end
         )
-        if errors:
-            return _return_service_errors(errors)
 
         # Get aligned genomic data (hgnc gene, alt_ac, alt_start_i, alt_end_i, strand)
         # for exon(s)
         (
             genomic_aln_start,
             genomic_aln_end,
-            err_msg,
         ) = await self._get_genomic_aln_coords(
             transcript, tx_exon_start_coords, tx_exon_end_coords, gene=gene
         )
-        if err_msg:
-            return _return_service_errors([err_msg])
 
         # Get gene and chromosome data, check that at least one was retrieved
         gene = genomic_aln_start.hgnc if genomic_aln_start else genomic_aln_end.hgnc
@@ -386,11 +381,14 @@ class ExonGenomicCoordsMapper:
             genomic_aln_start.alt_ac if genomic_aln_start else genomic_aln_end.alt_ac
         )
         if gene is None or genomic_ac is None:
-            return _return_service_errors(
-                [
-                    "Unable to retrieve `gene` or `genomic_ac` from genomic start and genomic end data"
-                ],
-            )
+            missing = []
+            if gene is None:
+                missing.append("gene symbol")
+            if genomic_ac is None:
+                missing.append("genomic accession")
+
+            msg = f"UTA exon alignment for {transcript} is missing {' and '.join(missing)}"
+            _raise_mapping_error(msg)
 
         strand = (
             Strand(genomic_aln_start.alt_strand)
@@ -399,28 +397,24 @@ class ExonGenomicCoordsMapper:
         )
 
         if exon_start_exists:
-            seg_start, err_msg = self._get_tx_segment(
+            seg_start = self._get_tx_segment(
                 genomic_ac,
                 strand,
                 exon_start_offset,
                 genomic_aln_start,
                 is_seg_start=True,
             )
-            if err_msg:
-                return _return_service_errors([err_msg])
         else:
             seg_start = None
 
         if exon_end_exists:
-            seg_end, err_msg = self._get_tx_segment(
+            seg_end = self._get_tx_segment(
                 genomic_ac,
                 strand,
                 exon_end_offset,
                 genomic_aln_end,
                 is_seg_start=False,
             )
-            if err_msg:
-                return _return_service_errors([err_msg])
         else:
             seg_end = None
 
@@ -447,7 +441,7 @@ class ExonGenomicCoordsMapper:
     ) -> GenomicTxSegService:
         """Get transcript segment data for genomic data, lifted over to GRCh38.
 
-        If liftover to GRCh38 is unsuccessful, will return errors.
+        If liftover to GRCh38 is unsuccessful, raises MappingError.
 
         MANE Transcript data will be returned if and only if ``transcript`` is not
         supplied. ``gene`` must be given in order to retrieve MANE Transcript data.
@@ -488,6 +482,7 @@ class ExonGenomicCoordsMapper:
         :param starting_assembly: The assembly that the supplied coordinate comes from. Set to
             GRCh38 by default. Will attempt to liftover if starting assembly is GRCh37
         :return: Genomic data (inter-residue coordinates)
+        :raises MappingError: If the requested segment cannot be mapped.
         """
         errors = []
         if seg_start_genomic is None and seg_end_genomic is None:
@@ -495,11 +490,12 @@ class ExonGenomicCoordsMapper:
                 "Must provide either `seg_start_genomic` or `seg_end_genomic`"
             )
         if chromosome is None and genomic_ac is None:
-            errors.append("Must provide either `chromosome` or `alt_ac`")
+            errors.append("Must provide either `chromosome` or `genomic_ac`")
         if transcript is None and gene is None:
             errors.append("Must provide either `gene` or `transcript`")
+
         if errors:
-            return _return_service_errors(errors)
+            _raise_mapping_error(*errors)
 
         params = {}
 
@@ -514,8 +510,6 @@ class ExonGenomicCoordsMapper:
                 coordinate_type=coordinate_type,
                 starting_assembly=starting_assembly,
             )
-            if start_tx_seg_data.errors:
-                return _return_service_errors(start_tx_seg_data.errors)
 
             params["gene"] = start_tx_seg_data.gene
             params["genomic_ac"] = start_tx_seg_data.genomic_ac
@@ -537,8 +531,6 @@ class ExonGenomicCoordsMapper:
                 coordinate_type=coordinate_type,
                 starting_assembly=starting_assembly,
             )
-            if end_tx_seg_data.errors:
-                return _return_service_errors(end_tx_seg_data.errors)
 
             if start_tx_seg_data:
                 # When both start and end segments are provided, they must have
@@ -549,10 +541,11 @@ class ExonGenomicCoordsMapper:
                     end_seg_attr = getattr(end_tx_seg_data, attr)
                     if start_seg_attr != end_seg_attr:
                         errors.append(
-                            f"Start end end segment mismatch for `{attr}`. {start_seg_attr} != {end_seg_attr}."
+                            f"Segment boundaries have different {attr} values: start={start_seg_attr}, end={end_seg_attr}"
                         )
+
                 if errors:
-                    return _return_service_errors(errors)
+                    _raise_mapping_error(*errors)
             else:
                 params["gene"] = end_tx_seg_data.gene
                 params["genomic_ac"] = end_tx_seg_data.genomic_ac
@@ -570,7 +563,7 @@ class ExonGenomicCoordsMapper:
         exon_start: int | None = None,
         exon_end: int | None = None,
         genomic_ac: str | None = None,
-    ) -> tuple[ExonCoord | None, ExonCoord | None, list[str]]:
+    ) -> tuple[ExonCoord | None, ExonCoord | None]:
         """Get exon coordinates for a transcript given exon start and exon end.
 
         If ``genomic_ac`` is NOT provided, this method will use the GRCh38 accession
@@ -580,15 +573,14 @@ class ExonGenomicCoordsMapper:
         :param exon_start: Start exon number to get coordinate data for. 1-based.
         :param exon_end: End exon number to get coordinate data for. 1-based.
         :param genomic_ac: The RefSeq genomic accession to get exon data for.
-        :return: Tuple containing start exon coordinate data, end exon coordinate data,
-            and list of errors. The exon coordinate data will include the exon number,
-            transcript and genomic positions for the start and end of the exon, and
-            strand.
+        :return: Start and end exon coordinates, in the order requested.
+        :raises MappingError: If the transcript or a requested exon is missing.
         """
         async with self.uta_db.repository() as uta:
             tx_exons = await uta.get_all_exon_coords(tx_ac, genomic_ac=genomic_ac)
         if not tx_exons:
-            return None, None, [f"Transcript does not exist in UTA: {tx_ac}"]
+            msg = f"Transcript does not exist in UTA: {tx_ac}"
+            _raise_mapping_error(msg)
 
         errors = []
         start_end_exons = []
@@ -602,9 +594,9 @@ class ExonGenomicCoordsMapper:
             start_end_exons.append(None)
 
         if errors:
-            start_end_exons = [None, None]
+            _raise_mapping_error(*errors)
 
-        return *start_end_exons, errors
+        return start_end_exons[0], start_end_exons[1]
 
     async def _get_genomic_aln_coords(
         self,
@@ -612,7 +604,7 @@ class ExonGenomicCoordsMapper:
         tx_exon_start: ExonCoord | None = None,
         tx_exon_end: ExonCoord | None = None,
         gene: str | None = None,
-    ) -> tuple[GenomicAlnData | None, GenomicAlnData | None, str | None]:
+    ) -> tuple[GenomicAlnData | None, GenomicAlnData | None]:
         """Get aligned genomic coordinates for transcript exon start and end.
 
         ``tx_exon_start`` and ``tx_exon_end`` is expected to reference the same
@@ -624,27 +616,22 @@ class ExonGenomicCoordsMapper:
         :param tx_exon_end: Transcript's exon end coordinates. If not provided, must
             provide ``tx_exon_start``
         :param gene: A valid, case-sensitive HGNC gene symbol
-        :return: Tuple containing aligned genomic data for start and end exon and
-            warnings if found
+        :return: Genomic alignments for the requested exon boundaries.
+        :raises MappingError: If no boundary is supplied or no alignment exists.
         """
         if tx_exon_start is None and tx_exon_end is None:
             msg = "Must provide either `tx_exon_start` or `tx_exon_end` or both"
-            _logger.warning(msg)
-            return None, None, msg
+            _raise_mapping_error(msg)
 
         aligned_coords = {"start": None, "end": None}
         for exon, key in [(tx_exon_start, "start"), (tx_exon_end, "end")]:
             if exon:
                 async with self.uta_db.repository() as uta:
-                    try:
-                        aligned_coord = await uta.get_alt_ac_start_or_end(
-                            tx_ac, exon.tx_start_i, exon.tx_end_i, gene=gene
-                        )
-                    except NoMatchingAlignmentError as e:
-                        return None, None, str(e)
-                    aligned_coords[key] = aligned_coord
+                    aligned_coords[key] = await uta.get_alt_ac_start_or_end(
+                        tx_ac, exon.tx_start_i, exon.tx_end_i, gene=gene
+                    )
 
-        return *aligned_coords.values(), None
+        return aligned_coords["start"], aligned_coords["end"]
 
     def _get_tx_segment(
         self,
@@ -653,7 +640,7 @@ class ExonGenomicCoordsMapper:
         offset: int,
         genomic_ac_data: ExonCoord,
         is_seg_start: bool = False,
-    ) -> tuple[TxSegment | None, str | None]:
+    ) -> TxSegment:
         """Get transcript segment data given ``genomic_ac`` and offset data
 
         :param genomic_ac: Genomic RefSeq accession
@@ -662,7 +649,8 @@ class ExonGenomicCoordsMapper:
         :param genomic_ac_data: Exon coordinate data for ``genomic_ac``
         :param is_seg_start: ``True`` if retrieving genomic data where the transcript
             segment starts, defaults to ``False``
-        :return: Transcript segment data and error message if unsucessful
+        :return: Mapped transcript segment.
+        :raises MappingError: If the genomic accession has no GA4GH identifier.
         """
         if is_seg_start:
             if strand == Strand.POSITIVE:
@@ -674,20 +662,18 @@ class ExonGenomicCoordsMapper:
         else:
             seg_genomic_pos = genomic_ac_data.alt_start_i - offset
 
-        genomic_loc, err_msg = self._get_vrs_seq_loc(
+        genomic_loc = self._get_vrs_seq_loc(
             genomic_ac,
             seg_genomic_pos,
             is_seg_start=is_seg_start,
             strand=strand,
         )
-        if err_msg:
-            return None, err_msg
 
         return TxSegment(
             exon_ord=genomic_ac_data.ord,
             genomic_location=genomic_loc,
             offset=offset,
-        ), None
+        )
 
     def _get_vrs_seq_loc(
         self,
@@ -696,7 +682,7 @@ class ExonGenomicCoordsMapper:
         is_seg_start: bool,
         strand: Strand,
         is_exonic: bool = True,
-    ) -> tuple[SequenceLocation | None, str | None]:
+    ) -> SequenceLocation:
         """Create VRS Sequence Location for genomic position where transcript segment
         occurs
 
@@ -707,14 +693,18 @@ class ExonGenomicCoordsMapper:
         :param strand: Strand
         :param is_exonic: A boolean indicating if the genomic breakpoint occurs
             on an exon. By default, this is set to ``True``.
-        :return: Tuple containing VRS location (if successful) and error message (if
-            unable to get GA4GH identifier for ``genomic_ac``).
+        :return: VRS location of the segment boundary.
+        :raises MappingError: If the genomic accession has no GA4GH identifier.
         """
-        ga4gh_seq_id, err_msg = self.seqrepo_access.translate_identifier(
-            genomic_ac, "ga4gh"
-        )
-        if err_msg:
-            return None, err_msg
+        try:
+            ga4gh_seq_id = self.seqrepo_access.translate_identifier(genomic_ac, "ga4gh")
+        except SeqRepoAccessError:
+            msg = f"Unable to look up a GA4GH identifier for {genomic_ac}"
+            raise MappingError(msg) from None
+
+        if not ga4gh_seq_id:
+            msg = f"No GA4GH identifier for {genomic_ac}"
+            _raise_mapping_error(msg)
 
         use_start = (
             strand == Strand.POSITIVE if is_seg_start else strand != Strand.POSITIVE
@@ -727,7 +717,7 @@ class ExonGenomicCoordsMapper:
             start=genomic_pos if use_start else None,
             end=genomic_pos if not use_start else None,
             extensions=[Extension(name="is_exonic", value=is_exonic)],
-        ), None
+        )
 
     async def _genomic_to_tx_segment(
         self,
@@ -742,8 +732,7 @@ class ExonGenomicCoordsMapper:
     ) -> GenomicTxSeg:
         """Given genomic data, generate a boundary for a transcript segment.
 
-        Will liftover to GRCh38 assembly. If liftover is unsuccessful, will return
-        errors.
+        Lifts GRCh37 positions to GRCh38 before mapping the boundary.
 
         Either an HGNC gene symbol or transcript accession must be provided to this
         method
@@ -768,9 +757,8 @@ class ExonGenomicCoordsMapper:
         :param starting_assembly: The assembly that the supplied coordinate comes from. Set to
             GRCh38 by default. Will attempt to liftover if starting assembly is GRCh37
         :return: Data for a transcript segment boundary (inter-residue coordinates)
+        :raises MappingError: If the requested segment cannot be mapped.
         """
-        params = dict.fromkeys(GenomicTxSeg.model_fields)
-
         # Validate inputs exist in UTA. We cannot create a TranscriptSegmentElement
         # object if the inputs do not exist in UTA, so we begin with a validation
         # step here
@@ -778,46 +766,47 @@ class ExonGenomicCoordsMapper:
             async with self.uta_db.repository() as uta:
                 gene_validation = await uta.gene_exists(gene)
             if not gene_validation:
-                return GenomicTxSeg(errors=[f"Gene does not exist in UTA: {gene}"])
+                msg = f"Gene does not exist in UTA: {gene}"
+                _raise_mapping_error(msg)
 
         if transcript:
             async with self.uta_db.repository() as uta:
                 transcript_validation = await uta.transcript_exists(transcript)
             if not transcript_validation:
-                return GenomicTxSeg(
-                    errors=[f"Transcript does not exist in UTA: {transcript}"]
-                )
+                msg = f"Transcript does not exist in UTA: {transcript}"
+                _raise_mapping_error(msg)
 
+        requested_ac = genomic_ac
         if genomic_ac:
             async with self.uta_db.repository() as uta:
                 grch38_ac = await uta.get_newest_assembly_ac(genomic_ac)
+
             if grch38_ac:
                 genomic_ac = grch38_ac[0]
             else:
-                return GenomicTxSeg(
-                    errors=[f"Genomic accession does not exist in UTA: {genomic_ac}"]
-                )
+                msg = f"Genomic accession does not exist in UTA: {genomic_ac}"
+                _raise_mapping_error(msg)
         else:
-            genomic_acs, err_msg = self.seqrepo_access.chromosome_to_acs(chromosome)
+            try:
+                genomic_acs = self.seqrepo_access.chromosome_to_acs(chromosome)
+            except SeqRepoAccessError:
+                msg = f"Unable to look up accessions for chromosome {chromosome}"
+                raise MappingError(msg) from None
 
-            if not genomic_acs:
-                return GenomicTxSeg(
-                    errors=[err_msg],
-                )
             genomic_ac = genomic_acs[0]
 
         # Now that we have the GRCh38 genomic assembly, we need to liftover the
         # coordinates to GRCh38 (if the provided assembly is GRCh37).
         if starting_assembly == Assembly.GRCH37:
-            genomic_pos = await self._get_grch38_pos(
+            lifted_pos = await self._get_grch38_pos(
                 genomic_ac, genomic_pos, chromosome=chromosome if chromosome else None
             )
-            if not genomic_pos:
-                return GenomicTxSeg(
-                    errors=[
-                        f"Lifting over {genomic_pos} on {genomic_ac} from {Assembly.GRCH37.value} to {Assembly.GRCH38.value} was unsuccessful."
-                    ]
-                )
+            if not lifted_pos:
+                source = requested_ac or f"chromosome {chromosome}"
+                msg = f"Could not lift GRCh37 position {genomic_pos} on {source} to GRCh38"
+                _raise_mapping_error(msg)
+
+            genomic_pos = lifted_pos
 
         # Select a transcript if not provided. We prioritize the selection of a
         # transcript in the MANE collection as these are considered clinically
@@ -862,29 +851,25 @@ class ExonGenomicCoordsMapper:
                     if result:
                         transcript = result[0]
                     else:
-                        return GenomicTxSeg(
-                            errors=[
-                                f"Could not find a transcript for {gene} on {genomic_ac}"
-                            ]
-                        )
+                        msg = f"Could not find a transcript for {gene} on {genomic_ac}"
+                        _raise_mapping_error(msg)
         # gene is not required to liftover coordinates if tx_ac and genomic_ac are given, but we should set the associated gene
         if not gene:
             async with self.uta_db.repository() as uta:
                 gene = await uta.get_gene_from_tx_ac(transcript)
             if not gene:
-                return GenomicTxSeg(errors=[f"No gene(s) found given {transcript}"])
+                msg = f"No gene found for transcript {transcript}"
+                _raise_mapping_error(msg)
 
         async with self.uta_db.repository() as uta:
             tx_exons = await uta.get_all_exon_coords(
                 tx_ac=transcript, genomic_ac=genomic_ac
             )
         if not tx_exons:
-            return GenomicTxSeg(
-                errors=[f"No exons found given transcript: {transcript}"]
-            )
+            msg = f"No exons found for {transcript} on {genomic_ac}"
+            _raise_mapping_error(msg)
 
         strand = Strand(tx_exons[0].alt_strand)
-        params["strand"] = strand
         use_alt_start_i = self._use_alt_start_i(
             is_seg_start=is_seg_start, strand=strand
         )
@@ -939,11 +924,9 @@ class ExonGenomicCoordsMapper:
             strand=strand,
         )
 
-        genomic_location, err_msg = self._get_vrs_seq_loc(
+        genomic_location = self._get_vrs_seq_loc(
             genomic_ac, genomic_pos, is_seg_start, strand, is_exonic
         )  # Represent genomic breakpoint using VRS SequenceLocation class
-        if err_msg:
-            return GenomicTxSeg(errors=[err_msg])
 
         return GenomicTxSeg(
             gene=gene,
@@ -969,13 +952,23 @@ class ExonGenomicCoordsMapper:
         :param genomic_pos: A genomic coordinate in GRCh37
         :param genomic_ac: The genomic accession in GRCh38
         :param chromosome: The chromosome that genomic_pos occurs on
-        :return The genomic coordinate in GRCh38
+        :return: The GRCh38 coordinate, or None if liftover fails.
+        :raises MappingError: If the chromosome cannot be identified.
         """
         if not chromosome:
-            chromosome, _ = self.seqrepo_access.translate_identifier(
-                genomic_ac, target_namespaces=Assembly.GRCH38.value
-            )
-            chromosome = chromosome[-1].split(":")[-1]
+            try:
+                aliases = self.seqrepo_access.translate_identifier(
+                    genomic_ac, target_namespaces=Assembly.GRCH38.value
+                )
+            except SeqRepoAccessError:
+                msg = f"Unable to look up a GRCh38 chromosome alias for {genomic_ac}"
+                raise MappingError(msg) from None
+
+            if not aliases:
+                msg = f"No GRCh38 chromosome alias for {genomic_ac}"
+                _raise_mapping_error(msg)
+
+            chromosome = aliases[-1].split(":")[-1]
         liftover_data = self.liftover.get_liftover(
             chromosome, genomic_pos, Assembly.GRCH38
         )

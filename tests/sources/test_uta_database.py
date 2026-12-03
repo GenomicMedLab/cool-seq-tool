@@ -359,9 +359,7 @@ async def test_get_alt_ac_start_or_end(
 
     with pytest.raises(
         NoMatchingAlignmentError,
-        match=re.escape(
-            "Unable to find a result where NM_152263.63 has transcript coordinates (tx_exon_start=822, tx_exon_end=892) between an exon's start and end coordinates on gene=None"
-        ),
+        match=re.escape("No exon alignment covers NM_152263.63 positions 822 to 892"),
     ):
         await uta_repo.get_alt_ac_start_or_end("NM_152263.63", 822, 892, None)
 
