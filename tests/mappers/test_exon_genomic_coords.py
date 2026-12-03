@@ -5,6 +5,7 @@ from datetime import datetime
 
 import pytest
 
+from cool_seq_tool.exceptions import MappingError
 from cool_seq_tool.mappers.exon_genomic_coords import (
     GenomicTxSeg,
     GenomicTxSegService,
@@ -508,55 +509,37 @@ def check_service_meta(actual):
     assert actual.url == "https://github.com/GenomicMedLab/cool-seq-tool"
 
 
-def genomic_tx_seg_service_checks(actual, expected=None, is_valid=True):
-    """Check that actual matches expected for both valid and invalid
-    genomic data responses
+def genomic_tx_seg_service_checks(
+    actual: GenomicTxSegService, expected: GenomicTxSegService
+) -> None:
+    """Compare the mapped segment and its coordinates."""
+    assert actual.gene == expected.gene
+    assert actual.genomic_ac == expected.genomic_ac
+    assert actual.tx_ac == expected.tx_ac
+    assert actual.tx_status == expected.tx_status
+    assert actual.strand == expected.strand
 
-    :param actual: Actual data
-    :param expected: Expected data
-    :param is_valid: `True` if expected is valid response. `False` otherwise.
-    """
-    if is_valid:
-        assert actual.gene == expected.gene
-        assert actual.genomic_ac == expected.genomic_ac
-        assert actual.tx_ac == expected.tx_ac
-        assert actual.tx_status == expected.tx_status
-        assert actual.strand == expected.strand
+    for seg_attr in ["seg_start", "seg_end"]:
+        expected_seg = getattr(expected, seg_attr)
+        if expected_seg:
+            actual_seg = getattr(actual, seg_attr)
+            assert actual_seg
 
-        for seg_attr in ["seg_start", "seg_end"]:
-            expected_seg = getattr(expected, seg_attr)
-            if expected_seg:
-                actual_seg = getattr(actual, seg_attr)
-                assert actual_seg
-
-                assert actual_seg.exon_ord == expected_seg.exon_ord
-                assert actual_seg.offset == expected_seg.offset
-                assert (
-                    actual_seg.genomic_location.sequenceReference.refgetAccession
-                    == expected_seg.genomic_location.sequenceReference.refgetAccession
-                )
-                assert (
-                    actual_seg.genomic_location.start
-                    == expected_seg.genomic_location.start
-                )
-                assert (
-                    actual_seg.genomic_location.end == expected_seg.genomic_location.end
-                )
-                assert (
-                    actual_seg.genomic_location.extensions
-                    == expected_seg.genomic_location.extensions
-                )
-
-        assert actual.errors == expected.errors
-    else:
-        assert actual.gene is None
-        assert actual.genomic_ac is None
-        assert actual.tx_ac is None
-        assert actual.tx_status is None
-        assert actual.strand is None
-        assert actual.seg_start is None
-        assert actual.seg_end is None
-        assert len(actual.errors) > 0
+            assert actual_seg.exon_ord == expected_seg.exon_ord
+            assert actual_seg.offset == expected_seg.offset
+            assert (
+                actual_seg.genomic_location.sequenceReference.refgetAccession
+                == expected_seg.genomic_location.sequenceReference.refgetAccession
+            )
+            assert (
+                actual_seg.genomic_location.start == expected_seg.genomic_location.start
+            )
+            assert actual_seg.genomic_location.end == expected_seg.genomic_location.end
+            assert (
+                actual_seg.genomic_location.extensions
+                == expected_seg.genomic_location.extensions
+            )
+    assert actual.errors == expected.errors
     check_service_meta(actual.service_meta)
 
 
@@ -584,51 +567,31 @@ def get_t_to_g_args(genomic_tx_seg_service: GenomicTxSegService) -> dict:
     }
 
 
-def genomic_tx_seg_checks(actual, expected=None, is_valid=True):
-    """Check that actual matches expected for both valid and invalid
-    transcript exon data responses
+def genomic_tx_seg_checks(actual: GenomicTxSeg, expected: GenomicTxSeg) -> None:
+    """Compare the mapped segment and its coordinates."""
+    assert actual.gene == expected.gene
+    assert actual.genomic_ac == expected.genomic_ac
+    assert actual.tx_ac == expected.tx_ac
+    assert actual.tx_status == expected.tx_status
+    assert actual.strand == expected.strand
 
-    :param TranscriptExonDataResponse actual: Actual data
-    :param TranscriptExonData expected: Expected TranscriptExonData
-    :param bool is_valid: `True` if expected is valid response.
-        `False` otherwise.
-    """
-    if is_valid:
-        assert actual.gene == expected.gene
-        assert actual.genomic_ac == expected.genomic_ac
-        assert actual.tx_ac == expected.tx_ac
-        assert actual.tx_status == expected.tx_status
-        assert actual.strand == expected.strand
+    expected_seg = expected.seg
+    if expected_seg:
+        actual_seg = actual.seg
+        assert actual_seg
 
-        expected_seg = expected.seg
-        if expected_seg:
-            actual_seg = actual.seg
-            assert actual_seg
-
-            assert actual_seg.exon_ord == expected_seg.exon_ord
-            assert actual_seg.offset == expected_seg.offset
-            assert (
-                actual_seg.genomic_location.sequenceReference.refgetAccession
-                == expected_seg.genomic_location.sequenceReference.refgetAccession
-            )
-            assert (
-                actual_seg.genomic_location.start == expected_seg.genomic_location.start
-            )
-            assert actual_seg.genomic_location.end == expected_seg.genomic_location.end
-            assert (
-                actual_seg.genomic_location.extensions
-                == expected_seg.genomic_location.extensions
-            )
-
-        assert actual.errors == expected.errors
-    else:
-        assert actual.gene is None
-        assert actual.genomic_ac is None
-        assert actual.tx_ac is None
-        assert actual.tx_status is None
-        assert actual.strand is None
-        assert actual.seg is None
-        assert len(actual.errors) > 0
+        assert actual_seg.exon_ord == expected_seg.exon_ord
+        assert actual_seg.offset == expected_seg.offset
+        assert (
+            actual_seg.genomic_location.sequenceReference.refgetAccession
+            == expected_seg.genomic_location.sequenceReference.refgetAccession
+        )
+        assert actual_seg.genomic_location.start == expected_seg.genomic_location.start
+        assert actual_seg.genomic_location.end == expected_seg.genomic_location.end
+        assert (
+            actual_seg.genomic_location.extensions
+            == expected_seg.genomic_location.extensions
+        )
 
 
 @pytest.mark.asyncio
@@ -654,18 +617,21 @@ async def test_get_start_end_exon_coords(test_egc_mapper):
             alt_end_i=154170469,
             alt_strand=Strand.NEGATIVE,
         ),
-        [],
     )
 
-    resp = await test_egc_mapper._get_start_end_exon_coords(
-        "NM_152263.3", exon_start=1, exon_end=11
-    )
-    assert resp == (None, None, ["Exon 11 does not exist on NM_152263.3"])
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper._get_start_end_exon_coords(
+            "NM_152263.3", exon_start=1, exon_end=11
+        )
 
-    resp = await test_egc_mapper._get_start_end_exon_coords(
-        "NM_1234.5", exon_start=1, exon_end=11
-    )
-    assert resp == (None, None, ["Transcript does not exist in UTA: NM_1234.5"])
+    assert str(exc.value) == "Exon 11 does not exist on NM_152263.3"
+
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper._get_start_end_exon_coords(
+            "NM_1234.5", exon_start=1, exon_end=11
+        )
+
+    assert str(exc.value) == "Transcript does not exist in UTA: NM_1234.5"
 
 
 @pytest.mark.asyncio
@@ -834,8 +800,10 @@ async def test_genomic_to_transcript_fusion_context(
         "chromosome": "5",
         "seg_start_genomic": 69645878,
     }
-    resp = await test_egc_mapper.genomic_to_tx_segment(**inputs)
-    assert resp.errors[0] == "Must provide either `gene` or `transcript`"
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper.genomic_to_tx_segment(**inputs)
+
+    assert str(exc.value) == "Must provide either `gene` or `transcript`"
 
     inputs = {  # Test when transcript is provided
         "chromosome": "5",
@@ -946,13 +914,13 @@ async def test_get_alt_ac_start_and_end(
         ),
         "TPM3",
     )
-    assert resp == (tpm3_1_8_start_genomic, tpm3_1_8_end_genomic, None)
+    assert resp == (tpm3_1_8_start_genomic, tpm3_1_8_end_genomic)
 
-    resp = await test_egc_mapper._get_genomic_aln_coords("NM_152263.3", gene="TPM3")
-    assert resp == (
-        None,
-        None,
-        "Must provide either `tx_exon_start` or `tx_exon_end` or both",
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper._get_genomic_aln_coords("NM_152263.3", gene="TPM3")
+
+    assert (
+        str(exc.value) == "Must provide either `tx_exon_start` or `tx_exon_end` or both"
     )
 
 
@@ -1371,64 +1339,76 @@ async def test_valid_inputs(test_egc_mapper, eln_grch38_intronic):
 
 @pytest.mark.asyncio
 async def test_invalid(test_egc_mapper, caplog):
-    """Test that invalid queries return `None`."""
-    resp = await test_egc_mapper.genomic_to_tx_segment(
-        transcript="NM_152263 3",
-        seg_start_genomic=154170399,
-        seg_end_genomic=154170399,
-        genomic_ac="NC_000001.11",
-    )
-    assert resp.errors == ["Transcript does not exist in UTA: NM_152263 3"]
+    """Report invalid mappings and warnings for distant breakpoints."""
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper.genomic_to_tx_segment(
+            transcript="NM_152263 3",
+            seg_start_genomic=154170399,
+            seg_end_genomic=154170399,
+            genomic_ac="NC_000001.11",
+        )
+
+    assert str(exc.value).splitlines() == [
+        "Transcript does not exist in UTA: NM_152263 3"
+    ]
 
     # start and end not given
-    resp = await test_egc_mapper.genomic_to_tx_segment(
-        genomic_ac="NC_000001.11",
-        seg_start_genomic=None,
-        seg_end_genomic=None,
-        transcript="NM_152263.3",
-        gene="TPM3",
-    )
-    genomic_tx_seg_service_checks(resp, is_valid=False)
-    assert resp.errors == [
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper.genomic_to_tx_segment(
+            genomic_ac="NC_000001.11",
+            seg_start_genomic=None,
+            seg_end_genomic=None,
+            transcript="NM_152263.3",
+            gene="TPM3",
+        )
+
+    assert str(exc.value).splitlines() == [
         "Must provide either `seg_start_genomic` or `seg_end_genomic`"
     ]
 
     # Invalid gene
-    resp = await test_egc_mapper.genomic_to_tx_segment(
-        genomic_ac="NC_000001.11",
-        seg_start_genomic=154191901,
-        seg_end_genomic=154192135,
-        transcript="NM_152263.3",
-        gene="dummy gene",
-    )
-    genomic_tx_seg_service_checks(resp, is_valid=False)
-    assert resp.errors == ["Gene does not exist in UTA: dummy gene"]
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper.genomic_to_tx_segment(
+            genomic_ac="NC_000001.11",
+            seg_start_genomic=154191901,
+            seg_end_genomic=154192135,
+            transcript="NM_152263.3",
+            gene="dummy gene",
+        )
+
+    assert str(exc.value).splitlines() == ["Gene does not exist in UTA: dummy gene"]
 
     # Invalid accession
-    resp = await test_egc_mapper.genomic_to_tx_segment(
-        genomic_ac="NC_000035.200",
-        seg_start_genomic=154191901,
-        seg_end_genomic=154192135,
-        transcript="NM_152263.3",
-    )
-    genomic_tx_seg_service_checks(resp, is_valid=False)
-    assert resp.errors == ["Genomic accession does not exist in UTA: NC_000035.200"]
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper.genomic_to_tx_segment(
+            genomic_ac="NC_000035.200",
+            seg_start_genomic=154191901,
+            seg_end_genomic=154192135,
+            transcript="NM_152263.3",
+        )
+
+    assert str(exc.value).splitlines() == [
+        "Genomic accession does not exist in UTA: NC_000035.200"
+    ]
 
     # Must supply either gene or transcript
-    resp = await test_egc_mapper.genomic_to_tx_segment(
-        seg_start_genomic=154191901, genomic_ac="NC_000001.11"
-    )
-    genomic_tx_seg_service_checks(resp, is_valid=False)
-    assert resp.errors == ["Must provide either `gene` or `transcript`"]
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper.genomic_to_tx_segment(
+            seg_start_genomic=154191901, genomic_ac="NC_000001.11"
+        )
+
+    assert str(exc.value).splitlines() == ["Must provide either `gene` or `transcript`"]
 
     # Check 150 bp warning statement
     with caplog.at_level(logging.WARNING):
-        await test_egc_mapper.genomic_to_tx_segment(
+        result = await test_egc_mapper.genomic_to_tx_segment(
             genomic_ac="NC_000001.11",
             seg_start_genomic=9999999999998,
             seg_end_genomic=9999999999999,
             transcript="NM_152263.3",
         )
+    assert result.seg_start is not None
+    assert result.seg_end is not None
     assert any(
         (
             "9999999999998 on NC_000001.11 occurs more than 150 bp outside the exon "
@@ -1453,57 +1433,69 @@ async def test_invalid(test_egc_mapper, caplog):
     )
 
     # Exon 22 does not exist
-    resp = await test_egc_mapper.tx_segment_to_genomic(
-        exon_start=None,
-        exon_end=22,
-        transcript="NM_152263.3",
-    )
-    genomic_tx_seg_service_checks(resp, is_valid=False)
-    assert resp.errors == ["Exon 22 does not exist on NM_152263.3"]
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper.tx_segment_to_genomic(
+            exon_start=None,
+            exon_end=22,
+            transcript="NM_152263.3",
+        )
+
+    assert str(exc.value).splitlines() == ["Exon 22 does not exist on NM_152263.3"]
 
     # Start > End
-    resp = await test_egc_mapper.tx_segment_to_genomic(
-        exon_start=8, exon_end=1, transcript="NM_152263.3"
-    )
-    genomic_tx_seg_service_checks(resp, is_valid=False)
-    assert resp.errors == ["Start exon 8 is greater than end exon 1"]
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper.tx_segment_to_genomic(
+            exon_start=8, exon_end=1, transcript="NM_152263.3"
+        )
+
+    assert str(exc.value).splitlines() == ["Start exon 8 is greater than end exon 1"]
 
     # Transcript DNE
-    resp = await test_egc_mapper.tx_segment_to_genomic(
-        exon_start=7, exon_end=None, transcript="NM_12345.6"
-    )
-    genomic_tx_seg_service_checks(resp, is_valid=False)
-    assert resp.errors == ["Transcript does not exist in UTA: NM_12345.6"]
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper.tx_segment_to_genomic(
+            exon_start=7, exon_end=None, transcript="NM_12345.6"
+        )
 
-    # Index error for invalid exon
-    resp = await test_egc_mapper.tx_segment_to_genomic(
-        exon_start=-1, exon_end=0, transcript="NM_152263.3"
-    )
-    genomic_tx_seg_service_checks(resp, is_valid=False)
-    assert resp.errors == [
+    assert str(exc.value).splitlines() == [
+        "Transcript does not exist in UTA: NM_12345.6"
+    ]
+
+    caplog.clear()
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper.tx_segment_to_genomic(
+            exon_start=-1, exon_end=0, transcript="NM_152263.3"
+        )
+
+    assert str(exc.value).splitlines() == [
         "`exon_start` cannot be less than 1",
         "`exon_end` cannot be less than 1",
     ]
+    assert caplog.messages == str(exc.value).splitlines()
 
     # Cant supply 0 based exons
-    resp = await test_egc_mapper.tx_segment_to_genomic(
-        exon_end=0, transcript="NM_152263.3"
-    )
-    genomic_tx_seg_service_checks(resp, is_valid=False)
-    assert resp.errors == ["`exon_end` cannot be less than 1"]
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper.tx_segment_to_genomic(
+            exon_end=0, transcript="NM_152263.3"
+        )
+
+    assert str(exc.value).splitlines() == ["`exon_end` cannot be less than 1"]
 
     # Gene that does not match transcript
-    resp = await test_egc_mapper.tx_segment_to_genomic(
-        exon_start=1, exon_end=8, gene="NTKR1", transcript="NM_152263.3"
-    )
-    genomic_tx_seg_service_checks(resp, is_valid=False)
-    assert resp.errors == [
-        "Unable to find a result where NM_152263.3 has transcript coordinates (tx_exon_start=0, tx_exon_end=234) between an exon's start and end coordinates on gene='NTKR1'"
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper.tx_segment_to_genomic(
+            exon_start=1, exon_end=8, gene="NTKR1", transcript="NM_152263.3"
+        )
+
+    assert str(exc.value).splitlines() == [
+        "No exon alignment covers NM_152263.3 positions 0 to 234 for gene NTKR1"
     ]
 
     # No exons given
-    resp = await test_egc_mapper.tx_segment_to_genomic(
-        exon_start=None, exon_end=None, transcript="NM_152263.3"
-    )
-    genomic_tx_seg_service_checks(resp, is_valid=False)
-    assert resp.errors == ["Must provide either `exon_start` or `exon_end`"]
+    with pytest.raises(MappingError) as exc:
+        await test_egc_mapper.tx_segment_to_genomic(
+            exon_start=None, exon_end=None, transcript="NM_152263.3"
+        )
+
+    assert str(exc.value).splitlines() == [
+        "Must provide either `exon_start` or `exon_end`"
+    ]

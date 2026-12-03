@@ -17,7 +17,7 @@ The core :py:class:`CoolSeqTool <cool_seq_tool.app.CoolSeqTool>` class encapsula
 
    >>> from cool_seq_tool import CoolSeqTool
    >>> cst = CoolSeqTool()
-   >>> cst.seqrepo_access.translate_alias("NM_002529.3")[0][-1]
+   >>> cst.seqrepo_access.translate_alias("NM_002529.3")[-1]
    'ga4gh:SQ.RSkww1aYmsMiWbNdNnOTnVDAM3ZWp1uA'
    >>> cst.transcript_mappings.ensembl_protein_for_gene_symbol["BRAF"][0]
    'ENSP00000419060'

@@ -471,13 +471,13 @@ def test_get_prioritized_transcripts_from_gene(
 ):
     """Test that _get_prioritized_transcripts_from_gene works as expected"""
 
-    def get_reference_sequence(ac):
+    def get_reference_sequence(ac: str, **kwargs: object) -> str:
         """Return test response when getting sequence for a given accession"""
         dummy_tx_ref_seq = {
-            "NM_004333.6": ("AC", None),
-            "NM_004333.5": ("ACTG", None),
-            "NM_001378472.1": ("A", None),
-            "NM_001374258.2": ("A", None),
+            "NM_004333.6": "AC",
+            "NM_004333.5": "ACTG",
+            "NM_001378472.1": "A",
+            "NM_001374258.2": "A",
         }
         return dummy_tx_ref_seq[ac]
 

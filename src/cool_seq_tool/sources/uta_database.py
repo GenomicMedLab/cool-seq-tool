@@ -99,6 +99,7 @@ from psycopg.errors import UndefinedTable
 from psycopg_pool import AsyncConnectionPool
 from pydantic import Field, StrictInt, StrictStr
 
+from cool_seq_tool.exceptions import CoolSeqToolError, MappingError
 from cool_seq_tool.schemas import (
     AnnotationLayer,
     Assembly,
@@ -167,7 +168,7 @@ class ExonCoord(BaseModelForbidExtra):
     alt_strand: Strand = Field(..., description="Strand.")
 
 
-class NoMatchingAlignmentError(Exception):
+class NoMatchingAlignmentError(MappingError):
     """Raise for failure to find alignment matching user parameters"""
 
 
@@ -270,7 +271,9 @@ class UtaRepository:
         row = await cur.fetchone()
 
         if not row:
-            msg = f"Unable to find a result where {tx_ac} has transcript coordinates ({tx_exon_start=}, {tx_exon_end=}) between an exon's start and end coordinates on {gene=}"
+            msg = f"No exon alignment covers {tx_ac} positions {tx_exon_start} to {tx_exon_end}"
+            if gene is not None:
+                msg += f" for gene {gene}"
             _logger.warning(msg)
             raise NoMatchingAlignmentError(msg)
 
@@ -1241,7 +1244,7 @@ async def create_uta_connection_pool(db_url: str | None = None) -> AsyncConnecti
     return pool
 
 
-class ClosedUtaConnectionError(Exception):
+class ClosedUtaConnectionError(CoolSeqToolError):
     """Raise for attempts to access a UTA connection when it's been closed/deleted"""
 
 
@@ -1271,7 +1274,8 @@ class UtaDatabase:
             or nullified
         """
         if self._connection_pool is None:
-            raise ClosedUtaConnectionError
+            msg = "The UTA connection pool is closed"
+            raise ClosedUtaConnectionError(msg)
         async with self._connection_pool.connection() as conn:
             yield UtaRepository(conn)
 

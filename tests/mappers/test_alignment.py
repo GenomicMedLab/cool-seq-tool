@@ -1,7 +1,12 @@
 """Module for testing the Alignment Mapper class"""
 
+from unittest.mock import MagicMock
+
 import pytest
 
+from cool_seq_tool import CoolSeqToolError
+from cool_seq_tool.exceptions import MappingError
+from cool_seq_tool.mappers.alignment import AlignmentMapper
 from cool_seq_tool.schemas import Assembly, CoordinateType
 
 
@@ -115,14 +120,14 @@ def hras_t2a():
 async def test_get_cds_start(test_alignment_mapper):
     """Test that _get_cds_start method works correctly"""
     # Valid
-    resp, w = await test_alignment_mapper._get_cds_start("NM_004333.6")
+    resp = await test_alignment_mapper._get_cds_start("NM_004333.6")
     assert resp == 226
-    assert w is None
 
     # Invalid (fake accession)
-    resp, w = await test_alignment_mapper._get_cds_start("NM_004333.6293702")
-    assert resp is None
-    assert w == "Accession NM_004333.6293702 not found in UTA db"
+    with pytest.raises(MappingError) as exc:
+        await test_alignment_mapper._get_cds_start("NM_004333.6293702")
+
+    assert str(exc.value) == "No CDS coordinates for NM_004333.6293702 in UTA"
 
 
 @pytest.mark.asyncio
@@ -135,8 +140,7 @@ async def test_p_to_c(test_alignment_mapper, braf_v600e_c, egfr_l858r_c):
         ("NP_004324.2", 599, 599, CoordinateType.INTER_RESIDUE),
     ]:
         ac, start, end, coordinate_type = params
-        resp, w = await test_alignment_mapper.p_to_c(ac, start, end, coordinate_type)
-        assert w is None, params
+        resp = await test_alignment_mapper.p_to_c(ac, start, end, coordinate_type)
         assert resp == braf_v600e_c, params
 
     # EGFR L858R
@@ -146,15 +150,13 @@ async def test_p_to_c(test_alignment_mapper, braf_v600e_c, egfr_l858r_c):
         ("NP_005219.2", 857, 857, CoordinateType.INTER_RESIDUE),
     ]:
         ac, start, end, coordinate_type = params
-        resp, w = await test_alignment_mapper.p_to_c(ac, start, end, coordinate_type)
-        assert w is None, params
+        resp = await test_alignment_mapper.p_to_c(ac, start, end, coordinate_type)
         assert resp == egfr_l858r_c, params
 
     # CA16602374
-    resp, w = await test_alignment_mapper.p_to_c(
+    resp = await test_alignment_mapper.p_to_c(
         "NP_005887.2", 132, 132, CoordinateType.RESIDUE
     )
-    assert w is None
     assert resp == {
         "c_ac": "NM_005896.4",
         "c_start_pos": 393,
@@ -168,11 +170,12 @@ async def test_p_to_c(test_alignment_mapper, braf_v600e_c, egfr_l858r_c):
 async def test_p_to_c_invalid(test_alignment_mapper):
     """Test invalid queries for p_to_c method"""
     # Invalid protein accession
-    resp, w = await test_alignment_mapper.p_to_c(
-        "NP_005219", 857, 857, CoordinateType.INTER_RESIDUE
-    )
-    assert w == "NP_005219 not found in transcript mappings"
-    assert resp is None
+    with pytest.raises(MappingError) as exc:
+        await test_alignment_mapper.p_to_c(
+            "NP_005219", 857, 857, CoordinateType.INTER_RESIDUE
+        )
+
+    assert str(exc.value) == "NP_005219 not found in transcript mappings"
 
 
 @pytest.mark.asyncio
@@ -195,14 +198,13 @@ async def test_c_to_g(
         expected = (
             braf_v600e_grch37 if assembly == Assembly.GRCH37 else braf_v600e_grch38
         )
-        resp, w = await test_alignment_mapper.c_to_g(
+        resp = await test_alignment_mapper.c_to_g(
             ac,
             start,
             end,
             coordinate_type=coordinate_type,
             target_genome_assembly=assembly,
         )
-        assert w is None, params
         assert resp == expected, params
 
     # EGFR L858R
@@ -216,14 +218,13 @@ async def test_c_to_g(
         expected = (
             egfr_l858r_grch37 if assembly == Assembly.GRCH37 else egfr_l858r_grch38
         )
-        resp, w = await test_alignment_mapper.c_to_g(
+        resp = await test_alignment_mapper.c_to_g(
             ac,
             start,
             end,
             coordinate_type=coordinate_type,
             target_genome_assembly=assembly,
         )
-        assert w is None, params
         assert resp == expected, params
 
 
@@ -231,35 +232,46 @@ async def test_c_to_g(
 async def test_c_to_g_invalid(test_alignment_mapper):
     """Test invalid queries for c_to_g method"""
     # Should not expect to find anything given these two positions
-    resp, w = await test_alignment_mapper.c_to_g(
-        "NM_005228.5", 1, 999999, coordinate_type=CoordinateType.RESIDUE
-    )
-    assert resp is None
+    with pytest.raises(MappingError) as exc:
+        await test_alignment_mapper.c_to_g(
+            "NM_005228.5", 1, 999999, coordinate_type=CoordinateType.RESIDUE
+        )
+
     assert (
-        w
+        str(exc.value)
         == "Unable to find genomic and transcript data for NM_005228.5 at position (0, 999999)"
     )
 
     # c_start_pos and c_end_pos cannot be the same
-    resp, w = await test_alignment_mapper.c_to_g(
-        "NM_005228.5", 1, 1, coordinate_type=CoordinateType.RESIDUE
+    with pytest.raises(MappingError) as exc:
+        await test_alignment_mapper.c_to_g(
+            "NM_005228.5", 1, 1, coordinate_type=CoordinateType.RESIDUE
+        )
+
+    assert (
+        str(exc.value) == "NM_005228.5 residue interval (1, 1) must span whole codons"
     )
-    assert resp is None
-    assert w == "c_start_pos and c_end_pos are not a valid range for the codon(s)"
 
     # c_start_pos and c_end_pos range is not a factor of 3
-    resp, w = await test_alignment_mapper.c_to_g(
-        "NM_005228.5", 1, 2, coordinate_type=CoordinateType.RESIDUE
+    with pytest.raises(MappingError) as exc:
+        await test_alignment_mapper.c_to_g(
+            "NM_005228.5", 1, 2, coordinate_type=CoordinateType.RESIDUE
+        )
+
+    assert (
+        str(exc.value) == "NM_005228.5 residue interval (1, 2) must span whole codons"
     )
-    assert resp is None
-    assert w == "c_start_pos and c_end_pos are not a valid range for the codon(s)"
 
     # c_start_pos and c_end_pos range is not a factor of 3
-    resp, w = await test_alignment_mapper.c_to_g(
-        "NM_005228.5", 1, 3, coordinate_type=CoordinateType.INTER_RESIDUE
+    with pytest.raises(MappingError) as exc:
+        await test_alignment_mapper.c_to_g(
+            "NM_005228.5", 1, 3, coordinate_type=CoordinateType.INTER_RESIDUE
+        )
+
+    assert (
+        str(exc.value)
+        == "NM_005228.5 inter-residue interval (1, 3) must span whole codons"
     )
-    assert resp is None
-    assert w == "c_start_pos and c_end_pos are not a valid range for the codon(s)"
 
 
 @pytest.mark.asyncio
@@ -284,14 +296,13 @@ async def test_p_to_g(
         expected = (
             braf_v600e_grch37 if assembly == Assembly.GRCH37 else braf_v600e_grch38
         )
-        resp, w = await test_alignment_mapper.p_to_g(
+        resp = await test_alignment_mapper.p_to_g(
             ac,
             start,
             end,
             coordinate_type=coordinate_type,
             target_genome_assembly=assembly,
         )
-        assert w is None, params
         assert resp == expected, params
 
     # EGFR L858R
@@ -305,14 +316,13 @@ async def test_p_to_g(
         expected = (
             egfr_l858r_grch37 if assembly == Assembly.GRCH37 else egfr_l858r_grch38
         )
-        resp, w = await test_alignment_mapper.p_to_g(
+        resp = await test_alignment_mapper.p_to_g(
             ac,
             start,
             end,
             coordinate_type=coordinate_type,
             target_genome_assembly=assembly,
         )
-        assert w is None, params
         assert resp == expected, params
 
     # Delins example: CA645544092
@@ -321,14 +331,13 @@ async def test_p_to_g(
         ("NP_004324.2", 599, 601, CoordinateType.INTER_RESIDUE, Assembly.GRCH37),
     ]:
         ac, start, end, coordinate_type, assembly = params
-        resp, w = await test_alignment_mapper.p_to_g(
+        resp = await test_alignment_mapper.p_to_g(
             ac,
             start,
             end,
             coordinate_type=coordinate_type,
             target_genome_assembly=assembly,
         )
-        assert w is None, params
         assert resp == delins_grch37, params
 
     # Example not using mane accession: CA10582926
@@ -339,14 +348,13 @@ async def test_p_to_g(
         ("NP_001123914.1", 1, 2, CoordinateType.INTER_RESIDUE, Assembly.GRCH38),
     ]:
         ac, start, end, coordinate_type, assembly = params
-        resp, w = await test_alignment_mapper.p_to_g(
+        resp = await test_alignment_mapper.p_to_g(
             ac,
             start,
             end,
             coordinate_type=coordinate_type,
             target_genome_assembly=assembly,
         )
-        assert w is None, params
         assert resp == hras_t2a(assembly), params
 
 
@@ -354,8 +362,17 @@ async def test_p_to_g(
 async def test_p_to_g_invalid(test_alignment_mapper):
     """Test invalid queries for p_to_g method"""
     # Invalid protein accession
-    resp, w = await test_alignment_mapper.p_to_g(
-        "NP_0000", 600, 600, CoordinateType.RESIDUE
-    )
-    assert resp is None
-    assert w == "NP_0000 not found in transcript mappings"
+    with pytest.raises(MappingError) as exc:
+        await test_alignment_mapper.p_to_g("NP_0000", 600, 600, CoordinateType.RESIDUE)
+
+    assert str(exc.value) == "NP_0000 not found in transcript mappings"
+
+
+async def test_invalid_codon_raises_package_error() -> None:
+    """Callers can catch a mapping failure through the package base exception."""
+    mapper = AlignmentMapper(MagicMock(), MagicMock(), MagicMock())
+
+    with pytest.raises(CoolSeqToolError, match="must span whole codons") as exc:
+        await mapper.c_to_g("NM_004333.6", 1, 1)
+
+    assert isinstance(exc.value, MappingError)

@@ -2,6 +2,7 @@
 reference sequences.
 """
 
+from cool_seq_tool.exceptions import MappingError, SeqRepoAccessError
 from cool_seq_tool.handlers.seqrepo_access import SeqRepoAccess
 from cool_seq_tool.schemas import AnnotationLayer, Assembly, CoordinateType
 from cool_seq_tool.sources import TranscriptMappings, UtaDatabase
@@ -33,19 +34,15 @@ class AlignmentMapper:
         p_start_pos: int,
         p_end_pos: int,
         coordinate_type: CoordinateType = CoordinateType.RESIDUE,
-    ) -> tuple[dict | None, str | None]:
+    ) -> dict[str, str | int]:
         """Translate protein representation to cDNA representation.
 
         :param p_ac: Protein RefSeq accession
         :param p_start_pos: Protein start position
         :param p_end_pos: Protein end position
         :param coordinate_type: Coordinate type for ``p_start_pos`` and ``p_end_pos``
-        :return: Tuple containing:
-
-        * cDNA representation (accession, codon range positions for corresponding
-          change, cds start site) if able to translate. Will return positions as
-          inter-residue coordinates. If unable to translate, returns ``None``.
-        * Warning, if unable to translate to cDNA representation. Else ``None``
+        :return: cDNA coordinates in inter-residue format.
+        :raises MappingError: If the coordinates cannot be mapped.
         """
         # Get cDNA accession
         async with self.uta_db.repository() as uta:
@@ -56,12 +53,11 @@ class AlignmentMapper:
             try:
                 c_ac = self.transcript_mappings.np_to_nm[p_ac]
             except KeyError:
-                return None, f"{p_ac} not found in transcript mappings"
+                msg = f"{p_ac} not found in transcript mappings"
+                raise MappingError(msg) from None
 
         # Get coding start site
-        cds_start, warning = await self._get_cds_start(c_ac)
-        if not cds_start:
-            return None, warning
+        cds_start = await self._get_cds_start(c_ac)
 
         # For 1-based, protein pos * 3 = end of codon
         # 1 amino acid maps to 3 nucleotides in the codon
@@ -80,25 +76,26 @@ class AlignmentMapper:
             "c_end_pos": c_pos[1],
             "cds_start": cds_start,
             "coordinate_type": CoordinateType.INTER_RESIDUE.value,
-        }, None
+        }
 
-    async def _get_cds_start(self, c_ac: str) -> tuple[int | None, str | None]:
+    async def _get_cds_start(self, c_ac: str) -> int:
         """Get CDS start for a given cDNA RefSeq accession
 
         :param c_ac: cDNA RefSeq accession
-        :return: Tuple containing:
-            - CDS start site if found. Else ``None``
-            - Warning, if unable to get CDS start. Else ``None``
+        :return: CDS start site.
+        :raises MappingError: If UTA has no CDS coordinates or the CDS starts at zero.
         """
         async with self.uta_db.repository() as uta:
             cds_start_end = await uta.get_cds_start_end(c_ac)
         if not cds_start_end:
-            cds_start = None
-            warning = f"Accession {c_ac} not found in UTA db"
-        else:
-            cds_start = cds_start_end[0]
-            warning = None
-        return cds_start, warning
+            msg = f"No CDS coordinates for {c_ac} in UTA"
+            raise MappingError(msg)
+
+        if cds_start_end[0] == 0:
+            msg = f"Cannot map {c_ac} with a CDS start of 0"
+            raise MappingError(msg)
+
+        return cds_start_end[0]
 
     async def c_to_g(
         self,
@@ -108,20 +105,18 @@ class AlignmentMapper:
         cds_start: int | None = None,
         coordinate_type: CoordinateType = CoordinateType.RESIDUE,
         target_genome_assembly: Assembly = Assembly.GRCH38,
-    ) -> tuple[dict | None, str | None]:
+    ) -> dict[str, str | int]:
         """Translate cDNA representation to genomic representation
 
         :param c_ac: cDNA RefSeq accession
         :param c_start_pos: cDNA start position for codon
         :param c_end_pos: cDNA end position for codon
-        :param coding_start_site: Coding start site. If not provided, this will be
+        :param coordinate_type: Coordinate type of the cDNA interval.
+        :param cds_start: Coding start site. If not provided, this will be
             computed.
         :param target_genome_assembly: Genome assembly to get genomic data for
-        :return: Tuple containing:
-
-        * Genomic representation (ac, positions) if able to translate. Will return
-          positions as inter-residue coordinates. Else ``None``.
-        * Warning, if unable to translate to genomic representation. Else ``None``
+        :return: Genomic coordinates in inter-residue format.
+        :raises MappingError: If the coordinates cannot be mapped.
         """
         if any(
             (
@@ -132,19 +127,11 @@ class AlignmentMapper:
                 and ((c_end_pos - (c_start_pos - 1)) % 3 != 0),
             )
         ):
-            return (
-                None,
-                "c_start_pos and c_end_pos are not a valid range for the codon(s)",
-            )
+            msg = f"{c_ac} {coordinate_type} interval ({c_start_pos}, {c_end_pos}) must span whole codons"
+            raise MappingError(msg)
 
-        warning = None
-        g_coords_data = None
-
-        # Get CDS Start if it is not provided
         if not cds_start:
-            cds_start, warning = await self._get_cds_start(c_ac)
-            if not cds_start:
-                return None, warning
+            cds_start = await self._get_cds_start(c_ac)
 
         # Change to inter-residue
         if coordinate_type == CoordinateType.RESIDUE:
@@ -160,51 +147,37 @@ class AlignmentMapper:
             )
 
         if not genomic_tx_data:
-            warning = (
+            msg = (
                 f"Unable to find genomic and transcript data for {c_ac} at "
                 f"position ({c_start_pos}, {c_end_pos})"
             )
-        else:
-            alt_ac = genomic_tx_data.alt_ac
+            raise MappingError(msg)
 
-            # Validate that genomic accession assembly == target_genome_assembly
-            aliases, _ = self.seqrepo_access.translate_identifier(alt_ac)
-            if aliases:
-                grch_aliases = [a for a in aliases if a.startswith("GRCh")]
-                if not grch_aliases:
-                    warning = f"Unable to find associated assembly for {alt_ac}"
-                else:
-                    found_assembly = grch_aliases[0].split(":")[0]
-                    if found_assembly != target_genome_assembly:
-                        warning = (
-                            f"{alt_ac} uses {found_assembly} assembly which "
-                            f"does not not match the target assembly, "
-                            f"{target_genome_assembly}"
-                        )
-                    else:
-                        g_pos = genomic_tx_data.alt_pos_change_range
+        alt_ac = genomic_tx_data.alt_ac
+        try:
+            aliases = self.seqrepo_access.translate_identifier(alt_ac)
+        except SeqRepoAccessError:
+            msg = f"Unable to look up assembly aliases for {alt_ac}"
+            raise MappingError(msg) from None
 
-                        # start pos should be less than end pos in response
-                        if g_pos[0] > g_pos[1]:
-                            g_start_pos = g_pos[1]
-                            g_end_pos = g_pos[0]
-                        else:
-                            g_start_pos = g_pos[0]
-                            g_end_pos = g_pos[1]
+        assembly = next(
+            (a.split(":")[0] for a in aliases if a.startswith("GRCh")), None
+        )
+        if assembly is None:
+            msg = f"Unable to find associated assembly for {alt_ac}"
+            raise MappingError(msg)
 
-                        g_coords_data = {
-                            "g_ac": alt_ac,
-                            "g_start_pos": g_start_pos,
-                            "g_end_pos": g_end_pos,
-                            "coordinate_type": CoordinateType.INTER_RESIDUE.value,
-                        }
-            else:
-                warning = (
-                    f"Unable to validate {alt_ac} matches the target assembly,"
-                    f" {target_genome_assembly}"
-                )
+        if assembly != target_genome_assembly:
+            msg = f"{alt_ac} maps to {assembly}, but the requested assembly is {target_genome_assembly}"
+            raise MappingError(msg)
 
-        return g_coords_data, warning
+        start, end = sorted(genomic_tx_data.alt_pos_change_range)
+        return {
+            "g_ac": alt_ac,
+            "g_start_pos": start,
+            "g_end_pos": end,
+            "coordinate_type": CoordinateType.INTER_RESIDUE.value,
+        }
 
     async def p_to_g(
         self,
@@ -213,7 +186,7 @@ class AlignmentMapper:
         p_end_pos: int,
         coordinate_type: CoordinateType = CoordinateType.INTER_RESIDUE,
         target_genome_assembly: Assembly = Assembly.GRCH38,
-    ) -> tuple[dict | None, str | None]:
+    ) -> dict[str, str | int]:
         """Translate protein representation to genomic representation, by way of
         intermediary conversion into cDNA coordinates.
 
@@ -222,20 +195,15 @@ class AlignmentMapper:
         :param p_end_pos: Protein end position
         :param coordinate_type: Coordinate type for ``p_start_pos`` and ``p_end_pos``.
         :param target_genome_assembly: Genome assembly to get genomic data for
-        :return: Tuple containing:
-
-        * Genomic representation (ac, positions) if able to translate. Will return
-          positions as inter-residue coordinates. Else ``None``.
-        * Warnings, if conversion to cDNA or genomic coordinates fails.
+        :return: Genomic coordinates in inter-residue format.
+        :raises MappingError: If the coordinates cannot be mapped.
         """
-        c_data, warning = await self.p_to_c(
+        c_data = await self.p_to_c(
             p_ac, p_start_pos, p_end_pos, coordinate_type=coordinate_type
         )
-        if not c_data:
-            return None, warning
 
         # p_to_c returns c_data as inter-residue
-        g_data, warning = await self.c_to_g(
+        return await self.c_to_g(
             c_data["c_ac"],
             c_data["c_start_pos"],
             c_data["c_end_pos"],
@@ -243,4 +211,3 @@ class AlignmentMapper:
             coordinate_type=CoordinateType.INTER_RESIDUE,
             target_genome_assembly=target_genome_assembly,
         )
-        return g_data, warning

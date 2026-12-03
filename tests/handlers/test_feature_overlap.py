@@ -72,7 +72,7 @@ def test_get_chr_from_alt_ac(test_feature_overlap):
     # identifier is invalid (no version)
     with pytest.raises(FeatureOverlapError) as e:
         test_feature_overlap._get_chr_from_alt_ac("NC_000001")
-    assert str(e.value) == "SeqRepo unable to get translated identifiers for NC_000001"
+    assert str(e.value) == "Unable to look up a GRCh38 chromosome for NC_000001"
 
     # identifier is grch37
     with pytest.raises(FeatureOverlapError) as e:
